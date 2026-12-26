@@ -6,8 +6,17 @@
 @media(prefers-color-scheme:dark){:root{--bg:#111;--ink:#eee;--sub:#999;--accent:#5aa9ff;--line:#333}}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif;text-align:center;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom)}
 [hidden]{display:none!important}
-#arrow{width:min(60vw,260px);margin:12px auto;display:block;fill:var(--accent);transition:transform .15s linear}
-#arrow.off{opacity:.2}
+#radar{width:min(100%,420px);aspect-ratio:1;margin:8px auto;display:block;touch-action:manipulation}
+#radar.off{opacity:.3}
+#radar .ring{fill:none;stroke:var(--line)}
+#radar text{fill:var(--sub);font-size:8px;text-anchor:middle;dominant-baseline:middle}
+#radar .dot{fill:var(--accent)}
+#radar .sel{fill:#e8590c}
+#radar .hit{fill:transparent;cursor:pointer}
+#radar .to{stroke:#e8590c;stroke-dasharray:4 3}
+#radar .me{fill:var(--ink)}
+#ranges button{padding:6px 14px;background:transparent;color:var(--ink);border:1px solid var(--line)}
+#ranges button[aria-pressed=true]{background:var(--accent);color:#fff}
 #dist{font-size:56px;font-weight:700;margin:0}
 button,a.btn{font:inherit;padding:12px 20px;border:0;border-radius:10px;background:var(--accent);color:#fff;text-decoration:none;display:inline-block;margin:6px}
 .sub{color:var(--sub);font-size:14px}
@@ -17,7 +26,13 @@ li.sel{color:var(--accent);font-weight:600}
 </style></head><body>
 <h2>Nearest storm drain</h2>
 <button id="start">Start</button>
-<svg id="arrow" class="off" viewBox="0 0 100 100" aria-label="direction arrow"><path d="M50 4 82 88 50 70 18 88Z"/></svg>
+<svg id="radar" class="off" viewBox="-110 -110 220 220" role="img" aria-label="drains around you; you are in the centre">
+<circle class="ring" r="50"/><circle class="ring" r="100"/>
+<g id="world"></g>
+<path class="me" d="M0-11 6 6 0 2-6 6Z"/>
+<text id="north" y="-105">N</text><text id="r1" y="56"></text><text id="r2" y="106"></text>
+</svg>
+<div id="ranges"></div>
 <p id="dist">--</p>
 <p id="dir" class="sub">Tap Start, then allow location and motion.</p>
 <p id="status" class="sub"></p>
@@ -27,32 +42,52 @@ li.sel{color:var(--accent);font-weight:600}
 <script>
 const $=i=>document.getElementById(i), R=6371000, rad=Math.PI/180;
 const DECL=13; // SF magnetic declination, degrees east (approx.): true = magnetic + DECL
-let drains=[],types=[],pos=null,compass=null,course=null,pick=0,near=[],rot=0;
+let drains=[],types=[],pos=null,compass=null,course=null,pick=0,near=[],range=250;
+const RANGES=[100,250,600]; // feet from centre to outer ring
 function dist(a,b,c,d){const x=(d-b)*rad*Math.cos((a+c)/2*rad),y=(c-a)*rad;return Math.hypot(x,y)*R}
 function bearing(a,b,c,d){const x=(d-b)*Math.cos((a+c)/2*rad),y=c-a;return (Math.atan2(x,y)/rad+360)%360}
 const card=d=>['N','NE','E','SE','S','SW','W','NW'][Math.round(d/45)%8];
 const fmt=m=>m<300?Math.round(m*3.28084)+' ft':(m/1609.34).toFixed(2)+' mi';
 function nearest(){const [la,lo]=pos;const k=Math.cos(la*rad);
   near=drains.map(d=>[((d[0]-la)**2+((d[1]-lo)*k)**2),d]).sort((a,b)=>a[0]-b[0]).slice(0,5).map(e=>e[1]);}
+// dots are drawn north-up; draw() turns the whole group to match the heading
+function dots(){
+  const [la,lo]=pos, k=Math.cos(la*rad), rm=range/3.28084, sel=near[pick], NS='http://www.w3.org/2000/svg';
+  const at=d=>[(d[1]-lo)*k*rad*R/rm*100, -(d[0]-la)*rad*R/rm*100];
+  const el=(tag,attrs)=>{const e=document.createElementNS(NS,tag);for(const n in attrs)e.setAttribute(n,attrs[n]);return e};
+  const out=[];
+  if(sel){let [x,y]=at(sel);const f=Math.min(1,100/Math.hypot(x,y));out.push(el('line',{class:'to',x1:0,y1:0,x2:x*f,y2:y*f}))}
+  for(const d of drains){const [x,y]=at(d);if(x*x+y*y>10000)continue;
+    out.push(el('circle',{class:d===sel?'dot sel':'dot',cx:x,cy:y,r:d===sel?5.5:3.5}));
+    const hit=el('circle',{class:'hit',cx:x,cy:y,r:9});
+    hit.onclick=()=>{if(!near.includes(d))near.push(d);pick=near.indexOf(d);list();dots();draw()};out.push(hit)}
+  $('world').replaceChildren(...out);
+  $('r1').textContent=range/2+' ft';$('r2').textContent=range+' ft';
+}
+function ranges(){$('ranges').replaceChildren(...RANGES.map(v=>{const b=document.createElement('button');b.textContent=v+' ft';
+  b.setAttribute('aria-pressed',v==range);b.onclick=()=>{range=v;ranges();if(pos){dots();draw()}};return b}))}
+ranges();
 function draw(){
   if(!pos||!near.length)return;
   const t=near[pick]||near[0], b=bearing(pos[0],pos[1],t[0],t[1]), m=dist(pos[0],pos[1],t[0],t[1]);
-  const h=compass??course, a=$('arrow');
+  const h=compass??course;
   $('dist').textContent=fmt(m);
-  const target=h==null?b:b-h;                        // no heading: arrow is north-up
-  rot+=((target-rot)%360+540)%360-180;               // shortest turn
-  a.style.transform=`rotate(${rot}deg)`; a.classList.remove('off');
-  $('dir').textContent=`${card(b)} (${Math.round(b)}°) · `+(compass!=null?'arrow follows your compass':course!=null?'arrow follows your walking direction':'no compass: top of screen = north');
+  const turn=-(h??0), n=turn*rad;                    // no heading: north-up
+  $('world').setAttribute('transform',`rotate(${turn})`);
+  $('north').setAttribute('x',105*Math.sin(n));$('north').setAttribute('y',-105*Math.cos(n));
+  $('radar').classList.remove('off');
+  $('dir').textContent=`${card(b)} (${Math.round(b)}°) · `+(compass!=null?'top of screen = where you face':course!=null?'top of screen = your walking direction':'no compass: top of screen = north');
   $('status').textContent=`GPS ±${fmt(pos[2])}`+(m<pos[2]?' · within GPS error, look around you':'');
   const mp=$('map'); mp.hidden=false; mp.href=`https://maps.google.com/?q=${t[0]},${t[1]}`;
 }
 function list(){$('list').replaceChildren(...near.map((d,i)=>{const li=document.createElement('li');li.className=i==pick?'sel':'';
   const b=bearing(pos[0],pos[1],d[0],d[1]);
   li.innerHTML='<span></span><span></span>';li.children[0].textContent=`${types[d[2]]} ${d[3]}`;li.children[1].textContent=`${fmt(dist(pos[0],pos[1],d[0],d[1]))} ${card(b)}`;
-  li.onclick=()=>{pick=i;list();draw()};return li}))}
+  li.onclick=()=>{pick=i;list();dots();draw()};return li}))}
 function onPos(p){const c=p.coords;const sel=near[pick];pos=[c.latitude,c.longitude,c.accuracy];
   course=(c.speed>0.7&&c.heading!=null&&!isNaN(c.heading))?c.heading:null;
-  nearest();const i=near.indexOf(sel);pick=i>0?i:0;list();draw()}
+  nearest();const i=near.indexOf(sel);if(i<0&&sel){near.push(sel);pick=near.length-1}else pick=i>0?i:0;
+  list();dots();draw()}
 function onOrient(e){let h=null;
   if(typeof e.webkitCompassHeading=='number')h=e.webkitCompassHeading;
   else if(e.absolute&&e.alpha!=null)h=360-e.alpha;
