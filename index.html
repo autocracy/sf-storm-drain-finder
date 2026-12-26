@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Nearest storm drain (SF)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--ink:#111;--sub:#666;--accent:#0a66c2;--line:#ddd}
+@media(prefers-color-scheme:dark){:root{--bg:#111;--ink:#eee;--sub:#999;--accent:#5aa9ff;--line:#333}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif;text-align:center;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom)}
+[hidden]{display:none!important}
+#arrow{width:min(60vw,260px);margin:12px auto;display:block;fill:var(--accent);transition:transform .15s linear}
+#arrow.off{opacity:.2}
+#dist{font-size:56px;font-weight:700;margin:0}
+button,a.btn{font:inherit;padding:12px 20px;border:0;border-radius:10px;background:var(--accent);color:#fff;text-decoration:none;display:inline-block;margin:6px}
+.sub{color:var(--sub);font-size:14px}
+ul{list-style:none;padding:0;max-width:420px;margin:12px auto}
+li{border-top:1px solid var(--line);padding:10px 4px;display:flex;justify-content:space-between;gap:8px;text-align:left;cursor:pointer}
+li.sel{color:var(--accent);font-weight:600}
+</style></head><body>
+<h2>Nearest storm drain</h2>
+<button id="start">Start</button>
+<svg id="arrow" class="off" viewBox="0 0 100 100" aria-label="direction arrow"><path d="M50 4 82 88 50 70 18 88Z"/></svg>
+<p id="dist">--</p>
+<p id="dir" class="sub">Tap Start, then allow location and motion.</p>
+<p id="status" class="sub"></p>
+<a id="map" class="btn" hidden target="_blank" rel="noopener">Open in Maps</a>
+<ul id="list"></ul>
+<p class="sub">Drain locations: DataSF “Stormwater inlets, drains and catch basins”. Not field-checked. Watch traffic and don’t wade into moving water.</p>
+<script>
+const $=i=>document.getElementById(i), R=6371000, rad=Math.PI/180;
+const DECL=13; // SF magnetic declination, degrees east (approx.): true = magnetic + DECL
+let drains=[],types=[],pos=null,compass=null,course=null,pick=0,near=[],rot=0;
+function dist(a,b,c,d){const x=(d-b)*rad*Math.cos((a+c)/2*rad),y=(c-a)*rad;return Math.hypot(x,y)*R}
+function bearing(a,b,c,d){const x=(d-b)*Math.cos((a+c)/2*rad),y=c-a;return (Math.atan2(x,y)/rad+360)%360}
+const card=d=>['N','NE','E','SE','S','SW','W','NW'][Math.round(d/45)%8];
+const fmt=m=>m<300?Math.round(m*3.28084)+' ft':(m/1609.34).toFixed(2)+' mi';
+function nearest(){const [la,lo]=pos;const k=Math.cos(la*rad);
+  near=drains.map(d=>[((d[0]-la)**2+((d[1]-lo)*k)**2),d]).sort((a,b)=>a[0]-b[0]).slice(0,5).map(e=>e[1]);}
+function draw(){
+  if(!pos||!near.length)return;
+  const t=near[pick]||near[0], b=bearing(pos[0],pos[1],t[0],t[1]), m=dist(pos[0],pos[1],t[0],t[1]);
+  const h=compass??course, a=$('arrow');
+  $('dist').textContent=fmt(m);
+  const target=h==null?b:b-h;                        // no heading: arrow is north-up
+  rot+=((target-rot)%360+540)%360-180;               // shortest turn
+  a.style.transform=`rotate(${rot}deg)`; a.classList.remove('off');
+  $('dir').textContent=`${card(b)} (${Math.round(b)}°) · `+(compass!=null?'arrow follows your compass':course!=null?'arrow follows your walking direction':'no compass: top of screen = north');
+  $('status').textContent=`GPS ±${fmt(pos[2])}`+(m<pos[2]?' · within GPS error, look around you':'');
+  const mp=$('map'); mp.hidden=false; mp.href=`https://maps.google.com/?q=${t[0]},${t[1]}`;
+}
+function list(){$('list').replaceChildren(...near.map((d,i)=>{const li=document.createElement('li');li.className=i==pick?'sel':'';
+  const b=bearing(pos[0],pos[1],d[0],d[1]);
+  li.innerHTML='<span></span><span></span>';li.children[0].textContent=`${types[d[2]]} ${d[3]}`;li.children[1].textContent=`${fmt(dist(pos[0],pos[1],d[0],d[1]))} ${card(b)}`;
+  li.onclick=()=>{pick=i;list();draw()};return li}))}
+function onPos(p){const c=p.coords;const sel=near[pick];pos=[c.latitude,c.longitude,c.accuracy];
+  course=(c.speed>0.7&&c.heading!=null&&!isNaN(c.heading))?c.heading:null;
+  nearest();const i=near.indexOf(sel);pick=i>0?i:0;list();draw()}
+function onOrient(e){let h=null;
+  if(typeof e.webkitCompassHeading=='number')h=e.webkitCompassHeading;
+  else if(e.absolute&&e.alpha!=null)h=360-e.alpha;
+  if(h==null)return;
+  compass=(h+DECL+(screen.orientation?.angle||0))%360;draw()}
+$('start').onclick=async()=>{
+  $('start').hidden=true;
+  try{ if(window.DeviceOrientationEvent?.requestPermission) await DeviceOrientationEvent.requestPermission(); }catch(e){}
+  addEventListener('ondeviceorientationabsolute' in window?'deviceorientationabsolute':'deviceorientation',onOrient);
+  try{await navigator.wakeLock?.request('screen')}catch(e){}
+  if(!drains.length){$('dir').textContent='Loading drains…';
+    try{const r=await fetch('drains.json');if(!r.ok)throw Error(r.status);({drains,types}=await r.json())}
+    catch(e){$('dir').textContent='Could not load drain data: '+e.message;$('start').hidden=false;return}}
+  if(!navigator.geolocation){$('dir').textContent='This browser has no location support.';return}
+  $('dir').textContent='Waiting for GPS…';
+  navigator.geolocation.watchPosition(onPos,e=>{$('dir').textContent='Location error: '+e.message+(isSecureContext?'':' (page must be served over HTTPS)')},{enableHighAccuracy:true,maximumAge:2000,timeout:30000});
+};
+</script></body></html>
