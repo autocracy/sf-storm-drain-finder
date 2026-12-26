@@ -9,6 +9,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans
 #radar{width:min(100%,420px);aspect-ratio:1;margin:8px auto;display:block;touch-action:manipulation}
 #radar.off{opacity:.3}
 #radar .ring{fill:none;stroke:var(--line)}
+#radar .dot,#radar .sel{stroke:#fff;stroke-width:1}
+#tiles image{image-rendering:auto}
+#radar.map .ring{stroke:#555}
+#radar.map .me{stroke:#fff;stroke-width:1.2;fill:#111}
+#radar.map #r1,#radar.map #r2{fill:#111;paint-order:stroke;stroke:#fff;stroke-width:2.5}
 #radar text{fill:var(--sub);font-size:8px;text-anchor:middle;dominant-baseline:middle}
 #radar .dot{fill:var(--accent)}
 #radar .sel{fill:#e8590c}
@@ -27,12 +32,15 @@ li.sel{color:var(--accent);font-weight:600}
 <h2>Nearest storm drain</h2>
 <button id="start">Start</button>
 <svg id="radar" class="off" viewBox="-110 -110 220 220" role="img" aria-label="drains around you; you are in the centre">
+<clipPath id="disc"><circle r="100"/></clipPath>
+<g clip-path="url(#disc)"><g id="tiles"></g></g>
 <circle class="ring" r="50"/><circle class="ring" r="100"/>
 <g id="world"></g>
 <path class="me" d="M0-11 6 6 0 2-6 6Z"/>
 <text id="north" y="-105">N</text><text id="r1" y="56"></text><text id="r2" y="106"></text>
 </svg>
 <div id="ranges"></div>
+<p class="sub"><label><input type="checkbox" id="mapon" checked> Street map</label> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a><br>With the map on, your approximate area is sent to OpenStreetMap to fetch tiles.</p>
 <p id="dist">--</p>
 <p id="dir" class="sub">Tap Start, then allow location and motion.</p>
 <p id="status" class="sub"></p>
@@ -62,8 +70,27 @@ function dots(){
     const hit=el('circle',{class:'hit',cx:x,cy:y,r:9});
     hit.onclick=()=>{if(!near.includes(d))near.push(d);pick=near.indexOf(d);list();dots();draw()};out.push(hit)}
   $('world').replaceChildren(...out);
+  tiles();
   $('r1').textContent=range/2+' ft';$('r2').textContent=range+' ft';
 }
+// OpenStreetMap tiles, placed in the same north-up metre frame as the dots
+function tiles(){
+  const g=$('tiles'), on=$('mapon').checked&&pos;
+  $('radar').classList.toggle('map',!!on);
+  if(!on){g.replaceChildren();return}
+  const [la,lo]=pos, rm=range/3.28084, z=range<=100?19:range<=250?18:17, n=2**z;
+  const wx=(lo+180)/360*n, wy=(1-Math.asinh(Math.tan(la*rad))/Math.PI)/2*n;   // position in tile units
+  const size=40075016.686*Math.cos(la*rad)/n/rm*100, span=100/size;            // tile size and radius in drawing units
+  const have=new Map([...g.children].map(e=>[e.dataset.k,e])), out=[];
+  for(let x=Math.floor(wx-span);x<=Math.floor(wx+span);x++)for(let y=Math.floor(wy-span);y<=Math.floor(wy+span);y++){
+    const k=`${z}/${x}/${y}`; let e=have.get(k);
+    if(!e){e=document.createElementNS('http://www.w3.org/2000/svg','image');e.dataset.k=k;e.setAttribute('href',`https://tile.openstreetmap.org/${k}.png`)}
+    e.setAttribute('x',(x-wx)*size);e.setAttribute('y',(y-wy)*size);
+    e.setAttribute('width',size+.3);e.setAttribute('height',size+.3);out.push(e)}
+  g.replaceChildren(...out);
+}
+try{$('mapon').checked=localStorage.getItem('map')!='0'}catch(e){}
+$('mapon').onchange=()=>{try{localStorage.setItem('map',$('mapon').checked?'1':'0')}catch(e){}tiles()};
 function ranges(){$('ranges').replaceChildren(...RANGES.map(v=>{const b=document.createElement('button');b.textContent=v+' ft';
   b.setAttribute('aria-pressed',v==range);b.onclick=()=>{range=v;ranges();if(pos){dots();draw()}};return b}))}
 ranges();
@@ -74,6 +101,7 @@ function draw(){
   $('dist').textContent=fmt(m);
   const turn=-(h??0), n=turn*rad;                    // no heading: north-up
   $('world').setAttribute('transform',`rotate(${turn})`);
+  $('tiles').setAttribute('transform',`rotate(${turn})`);
   $('north').setAttribute('x',105*Math.sin(n));$('north').setAttribute('y',-105*Math.cos(n));
   $('radar').classList.remove('off');
   $('dir').textContent=`${card(b)} (${Math.round(b)}°) · `+(compass!=null?'top of screen = where you face':course!=null?'top of screen = your walking direction':'no compass: top of screen = north');
