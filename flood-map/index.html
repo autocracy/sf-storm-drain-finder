@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SF 311 flood reports by time</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+ *{box-sizing:border-box}
+ body{margin:0;height:100dvh;display:flex;flex-direction:column;font:14px system-ui,sans-serif;color:#0b0b0b;background:#fcfcfb}
+ header,footer{padding:8px 12px}
+ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center}
+ h1{font-size:16px;margin:0}
+ label{white-space:nowrap}
+ .sw{display:inline-block;width:10px;height:10px;border-radius:50%;margin:0 4px}
+ main{flex:1;display:flex;min-height:0}
+ #map{flex:1}
+ aside{width:270px;overflow:auto;border-left:1px solid #ddd;padding:8px}
+ .card{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #e5e5e2;background:none;padding:8px 0;font:inherit;cursor:pointer}
+ .card img,.pop img{width:100%;max-height:220px;object-fit:cover;border-radius:4px;display:block;margin-top:4px}
+ .pop img{max-height:280px;object-fit:contain}
+ .thumb img{width:54px!important;height:54px!important;object-fit:cover;border-radius:6px;border:3px solid;background:#fff;display:block;box-shadow:0 1px 4px #0006}
+ #bar{display:flex;gap:10px;align-items:center}
+ #t{flex:1}
+ #clock{font-size:20px;font-weight:600;min-width:5.5em;font-variant-numeric:tabular-nums}
+ #hist{display:block;width:100%;height:36px}
+ button.play{font:inherit;padding:4px 12px;min-width:5em}
+ small{color:#52514e}
+ @media(max-width:700px){main{flex-direction:column}aside{width:auto;height:30%;border-left:0;border-top:1px solid #ddd}}
+</style>
+<header>
+ <h1>SF 311 flood reports, <span id="day"></span></h1>
+ <span id="kinds"></span>
+ <label><input type="checkbox" id="thumbs" checked> Photos on map</label>
+ <label>New for <select id="win"><option value="5">5 min</option><option value="15" selected>15 min</option><option value="30">30 min</option><option value="60">60 min</option></select></label>
+ <label>Max rate <input type="range" id="rate" min="0.2" max="5" step="0.2" value="1"> <span id="rateval"></span></label>
+</header>
+<main><div id="map"></div><aside id="feed"></aside></main>
+<footer>
+ <div id="bar"><button class="play" id="play">Play</button><span id="clock"></span><input type="range" id="t" step="any" aria-label="Time of day"><span id="count"></span></div>
+ <svg id="hist" preserveAspectRatio="none" aria-label="Reports per 10 minutes"></svg>
+ <small>Unverified public reports from the SF 311 Open311 feed; may include duplicates. Photos load from the city's 311 photo host.</small>
+</footer>
+<script src="reports.js"></script>
+<script>
+const KINDS=[['Flooding','#2a78d6'],['Catch basin','#eb6834'],['Sewage backup','#1baf7a']];
+const $=id=>document.getElementById(id);
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
+const clock=s=>new Date(s*1000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:'America/Los_Angeles'});
+$('day').textContent=DAY;
+const map=L.map('map').setView([37.758,-122.435],12);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);
+const layer=L.layerGroup().addTo(map);
+KINDS.forEach(([name,color],i)=>{
+ const l=el('label'),c=el('input'),s=el('span',null,'sw');
+ c.type='checkbox';c.checked=i==0;c.dataset.k=i;s.style.background=color;c.onchange=()=>{hist();draw()};
+ l.append(c,s,name+' ');$('kinds').append(l);
+});
+const on=()=>new Set([...document.querySelectorAll('#kinds input:checked')].map(c=>+c.dataset.k));
+REPORTS.forEach((r,i)=>r.t+=i/1000); // unique times, so ties reveal one by one
+const last=REPORTS.length?REPORTS[REPORTS.length-1].t:START;
+const slider=$('t');slider.min=0;slider.max=Math.ceil((last-START)/300)*5;slider.value=slider.max;
+function popup(r){
+ const d=el('div',null,'pop');
+ d.append(el('b',clock(r.t)+' · '+KINDS[r.k][0]),el('div',r.a),el('div',r.d));
+ if(r.p){const a=el('a');a.href=r.p;a.target='_blank';a.rel='noopener';const i=el('img');i.src=r.p;i.alt='Photo submitted with the report';a.append(i);d.append(a)}
+ return d;
+}
+const cache=new Map();
+function marker(r,isNew,thumb){
+ const key=r.t+'|'+r.la+'|'+r.lo+'|'+r.k+'|'+isNew+thumb;
+ if(cache.has(key))return cache.get(key);
+ let m;
+ if(thumb&&isNew&&r.p){
+  const i=el('img');i.src=r.p;i.alt=r.a;i.style.borderColor=KINDS[r.k][1];
+  m=L.marker([r.la,r.lo],{icon:L.divIcon({html:i,className:'thumb',iconSize:[54,54],iconAnchor:[27,27]}),zIndexOffset:1000});
+ }else m=L.circleMarker([r.la,r.lo],{radius:isNew?8:4,color:'#fff',weight:isNew?2:1,fillColor:KINDS[r.k][1],fillOpacity:isNew?1:.55});
+ m.bindPopup(()=>popup(r),{minWidth:240,maxWidth:300});
+ cache.set(key,m);return m;
+}
+let now;
+function draw(){
+ const k=on(),win=$('win').value*60,thumb=$('thumbs').checked;
+ const shown=REPORTS.filter(r=>k.has(r.k)&&r.t<=now);
+ const want=new Set(shown.map(r=>marker(r,now-r.t<win,thumb)));
+ layer.eachLayer(m=>{if(!want.has(m))layer.removeLayer(m)});
+ want.forEach(m=>{if(!layer.hasLayer(m))layer.addLayer(m)});
+ $('clock').textContent=clock(now);
+ const fresh=shown.filter(r=>now-r.t<win);
+ $('count').textContent=shown.length+' total, '+fresh.length+' new';
+ const feed=$('feed');feed.replaceChildren();
+ shown.slice(-30).reverse().forEach(r=>{
+  const b=el('button',null,'card'),s=el('span',null,'sw');s.style.background=KINDS[r.k][1];
+  b.append(s,el('b',clock(r.t)),' '+r.a,el('div',r.d));
+  if(r.p){const i=el('img');i.src=r.p;i.loading='lazy';i.alt='Photo submitted with the report';b.append(i)}
+  b.onclick=()=>{map.setView([r.la,r.lo],16);const m=marker(r,now-r.t<win,thumb);m.openPopup()};
+  feed.append(b);
+ });
+ if(!shown.length)feed.append(el('small','No reports yet at this time.'));
+ $('cursor')?.setAttribute('x',slider.value/(+slider.max||1)*1000);
+}
+function hist(){
+ const k=on(),n=Math.max(1,Math.ceil(slider.max/10)),bins=Array(n).fill(0);
+ REPORTS.filter(r=>k.has(r.k)).forEach(r=>bins[Math.min(n-1,Math.floor((r.t-START)/600))]++);
+ const top=Math.max(1,...bins),w=1000/n,svg=$('hist');svg.setAttribute('viewBox','0 0 1000 36');
+ svg.innerHTML=bins.map((v,i)=>`<rect x="${i*w}" y="${36-v/top*36}" width="${Math.max(1,w-1)}" height="${v/top*36}" fill="#8a8984"><title>${clock(START+i*600)}: ${v} reports</title></rect>`).join('')+'<rect id="cursor" y="0" width="2" height="36" fill="#0b0b0b"/>';
+}
+let timer;
+const rate=()=>+$('rate').value;
+const showRate=()=>$('rateval').textContent=rate().toFixed(1)+' reports/s';
+$('rate').oninput=showRate;showRate();
+const seek=m=>{slider.value=m;now=START+m*60};
+const stop=()=>{clearTimeout(timer);timer=null;$('play').textContent='Play'};
+// One report per step at most; quiet stretches skip ahead 5 minutes at a time.
+function step(){
+ const k=on(),end=START+slider.max*60,next=REPORTS.find(r=>k.has(r.k)&&r.t>now);
+ const hit=next&&next.t-now<=300;
+ now=hit?next.t:Math.min(end,now+300);
+ slider.value=(now-START)/60;draw();
+ if(now>=end)return stop();
+ const after=REPORTS.find(r=>k.has(r.k)&&r.t>now);
+ timer=setTimeout(step,after&&after.t-now<=300?1000/rate():hit?1000/rate():200);
+}
+$('play').onclick=()=>{
+ if(timer)return stop();
+ if(+slider.value>=+slider.max)seek(360);
+ $('play').textContent='Pause';draw();
+ timer=setTimeout(step,200);
+};
+slider.oninput=()=>{stop();seek(+slider.value);draw()};
+$('win').onchange=$('thumbs').onchange=draw;
+const align=()=>{const a=slider.getBoundingClientRect(),h=$('hist');h.style.marginLeft=(a.left-h.parentElement.getBoundingClientRect().left-12)+'px';h.style.width=a.width+'px'};
+addEventListener('resize',align);
+seek(+slider.max);hist();draw();align();
+</script>
+</html>
